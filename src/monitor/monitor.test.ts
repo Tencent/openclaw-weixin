@@ -26,16 +26,12 @@ vi.mock("../api/config-cache.js", () => ({
     }
   },
 }));
-vi.mock("../api/session-guard.js", () => ({
-  STALE_TOKEN_ERRCODE: -14,
-  pauseSession: vi.fn(),
-  getRemainingPauseMs: () => 0,
-}));
 vi.mock("../messaging/process-message.js", () => ({ processOneMessage: mocks.process }));
 vi.mock("../messaging/error-notice.js", () => ({ flushWeixinErrorNotices: mocks.flush }));
 vi.mock("../util/logger.js", () => ({
   logger: { ...mocks.log, withAccount: () => mocks.log },
 }));
+import { _resetForTest } from "../api/session-guard.js";
 import { monitorWeixinProvider } from "./monitor.js";
 
 let stateRoot: string;
@@ -146,6 +142,7 @@ describe("monitor connection status", () => {
   });
 
   afterEach(() => {
+    _resetForTest();
     vi.useRealTimers();
   });
 
@@ -210,6 +207,48 @@ describe("monitor connection status", () => {
       }),
     );
   });
+
+  it.each([{ ret: -14 }, { errcode: -14 }])(
+    "reports that sign-in is required during the stale token cooldown (%j)",
+    async (staleResponse) => {
+      const controller = new AbortController();
+      const setStatus = vi.fn();
+      const cooldownMs = 60 * 60 * 1000;
+      mocks.updates
+        .mockResolvedValueOnce({ ret: 0, msgs: [] })
+        .mockResolvedValueOnce(staleResponse)
+        .mockResolvedValueOnce({ ret: 0, msgs: [] })
+        .mockImplementationOnce(() => {
+          controller.abort();
+          throw new Error("aborted");
+        });
+
+      const { done } = start(controller, setStatus);
+      try {
+        await vi.advanceTimersByTimeAsync(cooldownMs - 1);
+        expect(mocks.updates).toHaveBeenCalledTimes(2);
+        expect(setStatus).toHaveBeenLastCalledWith({
+          accountId: "test-account",
+          connected: false,
+          lastError: expect.stringContaining("openclaw channels login --channel openclaw-weixin"),
+        });
+        expect(mocks.log.error).toHaveBeenCalledWith(
+          expect.stringContaining("openclaw channels login --channel openclaw-weixin"),
+        );
+
+        setStatus.mockClear();
+        await vi.advanceTimersByTimeAsync(1);
+        await done;
+        expect(mocks.updates).toHaveBeenCalledTimes(4);
+        expect(setStatus).toHaveBeenCalledWith(
+          expect.objectContaining({ connected: true, lastError: null }),
+        );
+      } finally {
+        controller.abort();
+        await done;
+      }
+    },
+  );
 
   it("does not report a connection when stopped before the first poll", async () => {
     const controller = new AbortController();

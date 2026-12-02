@@ -16,7 +16,7 @@ import {
 } from "./auth/accounts.js";
 import type { ResolvedWeixinAccount } from "./auth/accounts.js";
 import { notifyStop, notifyStart } from "./api/api.js";
-import { assertSessionActive } from "./api/session-guard.js";
+import { assertSessionActive, STALE_TOKEN_RELOGIN_MESSAGE } from "./api/session-guard.js";
 import {
   getContextToken,
   findAccountIdsByContextToken,
@@ -407,7 +407,22 @@ export const weixinPlugin: ChannelPlugin<ResolvedWeixinAccount> = {
       lastInboundAt: null,
       lastOutboundAt: null,
     },
-    collectStatusIssues: () => [],
+    collectStatusIssues: (accounts) =>
+      accounts.flatMap((account) =>
+        account.enabled !== false &&
+        account.configured !== false &&
+        account.connected === false &&
+        account.lastError === STALE_TOKEN_RELOGIN_MESSAGE
+          ? [
+              {
+                channel: "openclaw-weixin",
+                accountId: account.accountId,
+                kind: "auth",
+                message: STALE_TOKEN_RELOGIN_MESSAGE,
+              },
+            ]
+          : [],
+      ),
     buildChannelSummary: ({ snapshot }) => ({
       configured: snapshot.configured ?? false,
       lastError: snapshot.lastError ?? null,

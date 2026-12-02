@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { stripChannelTargetPrefix } from "openclaw/plugin-sdk/core";
 
+import { STALE_TOKEN_RELOGIN_MESSAGE } from "./api/session-guard.js";
 import { weixinPlugin } from "./channel.js";
 
 const state = vi.hoisted(() => ({ account: vi.fn(), send: vi.fn() }));
@@ -28,6 +29,31 @@ beforeEach(() => {
     baseUrl: "https://offline.invalid",
   });
   state.send.mockResolvedValue({ messageId: "sent" });
+});
+
+it("shows a sign-in warning only for enabled, configured accounts with expired sign-in", () => {
+  const stale = {
+    accountId: "test-account",
+    connected: false,
+    enabled: true,
+    configured: true,
+    lastError: STALE_TOKEN_RELOGIN_MESSAGE,
+  };
+  const issues = weixinPlugin.status!.collectStatusIssues!([
+    stale,
+    { ...stale, accountId: "recovered", connected: true, lastError: null },
+    { ...stale, accountId: "disabled", enabled: false },
+    { ...stale, accountId: "unconfigured", configured: false },
+    { ...stale, accountId: "network-error", lastError: "network offline" },
+  ]);
+  expect(issues).toEqual([
+    {
+      channel: "openclaw-weixin",
+      accountId: "test-account",
+      kind: "auth",
+      message: expect.stringContaining("openclaw channels login --channel openclaw-weixin"),
+    },
+  ]);
 });
 
 it("suppresses a core-recovered error notice when notifications are disabled", async () => {
