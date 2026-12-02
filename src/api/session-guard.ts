@@ -4,6 +4,8 @@ const SESSION_PAUSE_DURATION_MS = 60 * 60 * 1000;
 
 /** Error code returned by the server when the bot token is stale / expired. */
 export const STALE_TOKEN_ERRCODE = -14;
+export const STALE_TOKEN_RELOGIN_MESSAGE =
+  "Weixin sign-in has expired (-14). Run openclaw channels login --channel openclaw-weixin and approve the QR sign-in in Weixin.";
 
 const pauseUntilMap = new Map<string, number>();
 

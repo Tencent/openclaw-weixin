@@ -3,7 +3,12 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 
 import { getUpdates, classifyFetchError } from "../api/api.js";
 import { WeixinConfigManager } from "../api/config-cache.js";
-import { STALE_TOKEN_ERRCODE, pauseSession, getRemainingPauseMs } from "../api/session-guard.js";
+import {
+  STALE_TOKEN_ERRCODE,
+  STALE_TOKEN_RELOGIN_MESSAGE,
+  pauseSession,
+  getRemainingPauseMs,
+} from "../api/session-guard.js";
 import type { WeixinMessage } from "../api/types.js";
 import { processOneMessage } from "../messaging/process-message.js";
 import { flushWeixinErrorNotices } from "../messaging/error-notice.js";
@@ -235,21 +240,22 @@ export async function monitorWeixinProvider(opts: MonitorWeixinOpts): Promise<vo
           (resp.ret !== undefined && resp.ret !== 0) ||
           (resp.errcode !== undefined && resp.errcode !== 0);
         if (isApiError) {
-          setStatus?.({ accountId, connected: false });
           const isStaleToken =
             resp.errcode === STALE_TOKEN_ERRCODE || resp.ret === STALE_TOKEN_ERRCODE;
 
           if (isStaleToken) {
             pauseSession(accountId);
             const pauseMs = getRemainingPauseMs(accountId);
+            setStatus?.({ accountId, connected: false, lastError: STALE_TOKEN_RELOGIN_MESSAGE });
             aLog.error(
-              `getUpdates: token for ${accountId} is stale, pausing all requests for ${Math.ceil(pauseMs / 60_000)} min`,
+              `getUpdates: ${STALE_TOKEN_RELOGIN_MESSAGE} Pausing all requests for ${Math.ceil(pauseMs / 60_000)} min.`,
             );
             consecutiveFailures = 0;
             await sleep(pauseMs, abortSignal);
             continue;
           }
 
+          setStatus?.({ accountId, connected: false });
           consecutiveFailures += 1;
           errLog(
             `weixin getUpdates failed: ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg ?? ""} (${consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES})`,
