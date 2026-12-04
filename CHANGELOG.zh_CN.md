@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+### 修复
+
+- **派发前被拒的出站消息现在可安全重试。** 当 `sendMessage` 收到 HTTP 200 但 `ret` 非零且无 `message_id` 时，说明平台并未开始任何对接收人可见的发送；在 OpenClaw >= 2026.8.1 上，插件现在抛出可重试的 `PlatformMessageNotDispatchedError`（平台消息未派发错误），而不是普通 `Error`。这样持久投递队列能记录确定的“未发送”结果，在 context token（上下文令牌）刷新后干净重试，而不是留下恢复器拒绝盲重放的歧义孤儿条目（常见于 `ret=-2 prepare failed` 与 `errcode=-14 session timeout`）。在更旧的 host（声明的 `>=2026.5.12` 下限）上回退为原先的普通 `Error` 行为，零回归。为两条路径补充了单元测试。
+
 ## [3.0.0-beta-1] - 2026-11-20
 
 ### 修复

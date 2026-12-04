@@ -6,6 +6,10 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Outbound messages rejected before dispatch are now safely retryable.** When `sendMessage` receives an HTTP 200 with a non-zero `ret` and no `message_id`, the platform never started a recipient-visible send, so the plugin now throws `PlatformMessageNotDispatchedError` (retryable) instead of a plain `Error` when running on OpenClaw >= 2026.8.1. This lets the persistent delivery queue record a deterministic "not sent" outcome and cleanly retry after the context token refreshes, instead of leaving an ambiguous orphan entry that recovery refuses to blind-replay (observed for `ret=-2 prepare failed` / `errcode=-14 session timeout`). On older hosts (the declared `>=2026.5.12` floor) it falls back to the previous plain-`Error` behavior, so there is no regression. Adds unit tests for both paths.
+
 ## [3.0.0-beta-1] - 2026-11-20
 
 ### 修复
