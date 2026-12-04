@@ -30,6 +30,11 @@ vi.mock("node:crypto", () => ({
   },
 }));
 
+// Simulate an older host (OpenClaw < 2026.8.1) whose error-runtime module does not
+// export PlatformMessageNotDispatchedError. The namespace import in api.ts then
+// resolves to `undefined`, exercising the plain-Error fallback instead of crashing.
+vi.mock("openclaw/plugin-sdk/error-runtime", () => ({}));
+
 import {
   getUpdates,
   getUploadUrl,
@@ -40,6 +45,7 @@ import {
   readPackageJsonFromDir,
   classifyFetchError,
   parseWeixinApiJson,
+  buildSendNotDispatchedError,
 } from "./api.js";
 
 function mockResponse(body: object | string, status = 200, ok = true): Response {
@@ -231,6 +237,45 @@ describe("sendMessage", () => {
     await expect(
       sendMessage({ baseUrl: "https://api.example.com/", body: { msg: {} } }),
     ).rejects.toThrow("sendMessage ret=1 errmsg=(none)");
+  });
+});
+
+describe("buildSendNotDispatchedError", () => {
+  it("falls back to a plain Error on hosts without the structured error type", () => {
+    // The module-level error-runtime import is mocked as an empty module (old host),
+    // so the default constructor resolves to undefined and the fallback is used.
+    const err = buildSendNotDispatchedError("sendMessage ret=-2 errmsg=x");
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toBe("sendMessage ret=-2 errmsg=x");
+    // No structured code: this is the historical behavior for hosts < 2026.8.1.
+    expect((err as { code?: unknown }).code).toBeUndefined();
+  });
+
+  it("builds a retryable, causally-linked structured error when the type exists", () => {
+    const calls: Array<{ message: string; options: { cause: unknown; retryable?: boolean } }> = [];
+    class FakeNotDispatched extends Error {
+      readonly code = "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED";
+      readonly retryable: boolean;
+      constructor(message: string, options: { cause: unknown; retryable?: boolean }) {
+        super(message, { cause: options.cause });
+        this.name = "PlatformMessageNotDispatchedError";
+        this.retryable = options.retryable !== false;
+        calls.push({ message, options });
+      }
+    }
+    const err = buildSendNotDispatchedError(
+      "sendMessage ret=-2 errmsg=prepare failed",
+      FakeNotDispatched,
+    );
+    expect(err).toBeInstanceOf(FakeNotDispatched);
+    expect(err.message).toBe("sendMessage ret=-2 errmsg=prepare failed");
+    expect((err as FakeNotDispatched).retryable).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.options.retryable).toBe(true);
+    expect(calls[0]?.options.cause).toBeInstanceOf(Error);
+    expect((calls[0]?.options.cause as Error).message).toBe(
+      "sendMessage ret=-2 errmsg=prepare failed",
+    );
   });
 });
 

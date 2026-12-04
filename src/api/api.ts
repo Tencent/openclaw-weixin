@@ -3,6 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Namespace (not named) import: the structured error type only exists on hosts
+// >= 2026.8.1, while the declared peer floor is 2026.5.12. A static named import
+// of a missing export is a link-time SyntaxError that would break plugin loading
+// on older hosts; a namespace import resolves to `undefined` there instead.
+import * as errorRuntime from "openclaw/plugin-sdk/error-runtime";
+
 import { loadConfigBotAgent, loadConfigRouteTag } from "../auth/accounts.js";
 import { appendCradleHostname } from "../auth/route-tag.js";
 import { logger } from "../util/logger.js";
@@ -598,6 +604,49 @@ export function parseWeixinApiJson<T>(rawText: string): T {
   return JSON.parse(output) as T;
 }
 
+type NotDispatchedErrorConstructor = new (
+  message: string,
+  options: { cause: unknown; retryable?: boolean },
+) => Error;
+
+// Resolved once at module load. On hosts < 2026.8.1 the named export is absent;
+// use an `in` guard (not a direct property read) so an empty/legacy module
+// namespace resolves to `undefined` safely across runtimes instead of throwing.
+const notDispatchedErrorConstructor: NotDispatchedErrorConstructor | undefined =
+  "PlatformMessageNotDispatchedError" in errorRuntime
+    ? (errorRuntime.PlatformMessageNotDispatchedError as unknown as NotDispatchedErrorConstructor)
+    : undefined;
+
+/**
+ * Build the error for a Weixin send that the platform rejected before dispatch.
+ *
+ * A non-zero `ret` with no `message_id` means the platform never began a
+ * recipient-visible send, so the message is provably not delivered. On hosts that
+ * expose `PlatformMessageNotDispatchedError` (OpenClaw >= 2026.8.1), throw that
+ * structured type so the persistent delivery queue records a deterministic
+ * "not sent" outcome and can safely retry after the context token is refreshed,
+ * instead of parking the entry in an ambiguous orphan state that the recovery
+ * layer refuses to blind-replay. The observed rejections (`ret=-2 prepare failed`,
+ * `errcode=-14 session timeout`) are stale-context/session failures that recover
+ * after a fresh inbound token, hence `retryable: true`.
+ *
+ * Older hosts (the declared `>=2026.5.12` floor) ship neither the type nor that
+ * recovery path, so fall back to a plain Error — the historical behavior — to
+ * keep those hosts working with zero regression. The constructor parameter is
+ * injectable so the structured branch is unit-testable even when the host module
+ * is mocked as an empty (legacy) namespace to exercise the fallback branch.
+ */
+export function buildSendNotDispatchedError(
+  message: string,
+  NotDispatchedError: NotDispatchedErrorConstructor | undefined = notDispatchedErrorConstructor,
+): Error {
+  if (typeof NotDispatchedError === "function") {
+    const reason = new Error(message);
+    return new NotDispatchedError(reason.message, { cause: reason, retryable: true });
+  }
+  return new Error(message);
+}
+
 /** Send a single message downstream and return the server-assigned message ID. */
 export async function sendMessage(
   params: WeixinApiOptions & { body: SendMessageReq },
@@ -613,7 +662,9 @@ export async function sendMessage(
   });
   const resp = parseWeixinApiJson<SendMessageResp>(rawText);
   if (resp.ret && resp.ret !== 0) {
-    throw new Error(`sendMessage ret=${resp.ret} errmsg=${resp.errmsg ?? "(none)"}`);
+    throw buildSendNotDispatchedError(
+      `sendMessage ret=${resp.ret} errmsg=${resp.errmsg ?? "(none)"}`,
+    );
   }
   return resp;
 }
