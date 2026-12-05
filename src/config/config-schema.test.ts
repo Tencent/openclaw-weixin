@@ -9,6 +9,7 @@ describe("WeixinConfigSchema", () => {
     expect(result.replyProgressMessages).toBe(true);
     expect(result.errorNotices).toBe(false);
     expect(result.mediaDownload).toEqual({ timeoutMs: 0, idleTimeoutMs: 30_000 });
+    expect(result.requireBoundOwner).toBe(false);
     expect(result.promptBindOwner).toBe(false);
     expect(result.verifyPin).toBe(false);
     expect(result.quoteCache).toEqual({
@@ -27,6 +28,11 @@ describe("WeixinConfigSchema", () => {
       acctwebBaseUrl: "http://10.1.2.3:8088",
     });
     expect(result.acctwebBaseUrl).toBe("http://10.1.2.3:8088");
+  });
+
+  it("accepts a boolean requireBoundOwner channel policy", () => {
+    expect(WeixinConfigSchema.parse({ requireBoundOwner: true }).requireBoundOwner).toBe(true);
+    expect(WeixinConfigSchema.safeParse({ requireBoundOwner: "true" }).success).toBe(false);
   });
 
   it("accepts verifyPin for forcing the phone PIN", () => {

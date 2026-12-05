@@ -16,7 +16,10 @@ export async function resolveWeixinInboundAuthorization(params: {
 
   const ownerId = params.ownerId?.trim();
   const ownerMatches = Boolean(ownerId && params.senderId === ownerId);
-  const senderAllowed = !ownerId || ownerMatches;
+  const channel = params.config.channels?.["openclaw-weixin"] as
+    | { requireBoundOwner?: boolean }
+    | undefined;
+  const senderAllowed = ownerMatches || (!ownerId && channel?.requireBoundOwner !== true);
 
   return {
     senderAllowed,
