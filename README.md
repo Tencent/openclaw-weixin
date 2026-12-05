@@ -86,6 +86,19 @@ When multiple accounts are logged in, isolate direct-message sessions by account
 openclaw config set session.dmScope per-account-channel-peer
 ```
 
+### Require the bound owner for inbound messages
+
+On plugin versions that include this option, set a channel-wide policy for personal deployments:
+
+```bash
+openclaw config set 'channels["openclaw-weixin"].requireBoundOwner' true --strict-json
+```
+
+With this enabled, an account must have a stored QR owner, and the sender must match that owner,
+before a message is admitted for processing. If a restored account lacks an owner, repeat the
+normal QR login for that account. The default is `false` to preserve existing behavior. This
+option does not change the binding process or migrate OpenClaw's pairing store.
+
 ### Bind-ticket endpoint
 
 The default URL is `https://weixin110.qq.com/security/acct/botrealnameverifycgi` (port 443). Set `channels.openclaw-weixin.acctwebBaseUrl` only when the origin itself changes. A per-account `accounts.<accountId>.acctwebBaseUrl` overrides the channel value.

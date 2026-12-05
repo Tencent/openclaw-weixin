@@ -60,6 +60,8 @@ const quoteCacheSchema = z.object({
 export const WeixinConfigSchema = weixinAccountSchema.extend({
   accounts: z.record(z.string(), weixinAccountSchema).optional(),
   replyProgressMessages: z.boolean().default(true),
+  /** Require a QR-bound account owner before admitting inbound messages. */
+  requireBoundOwner: z.boolean().default(false),
   /** Send and recover user-visible failure notices only when explicitly enabled. */
   errorNotices: z.boolean().default(false),
   mediaDownload: z
