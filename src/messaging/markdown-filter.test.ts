@@ -164,6 +164,16 @@ describe("StreamingMarkdownFilter", () => {
       expectFilter("hello `world\nnext", "hello `world\nnext");
     });
 
+    it("filters images and CJK emphasis only outside code spans", () => {
+      expectFilter("用 `![a](u)`，另有 ![b](v)", "用 `![a](u)`，另有 ");
+      expectFilter("`*示例*`，*正文*", "`*示例*`，正文");
+    });
+
+    it("matches the opening backtick run and resets an unclosed span at newline", () => {
+      expectFilter("``a ` ![b](v)`` ![c](w)", "``a ` ![b](v)`` ");
+      expectFilter("`*示例*\n*正文*", "`*示例*\n正文");
+    });
+
     it("preserves inline code with special chars", () => {
       expectFilter("run `rm -rf /` carefully", "run `rm -rf /` carefully");
     });

@@ -28,6 +28,8 @@
 export class StreamingMarkdownFilter {
   private buf = "";
   private fence = false;
+  private codeTicks = 0;
+  private tickRun = 0;
   private sol = true;
   private inl: { type: "image" | "bold3" | "italic" | "ubold3" | "uitalic"; acc: string } | null =
     null;
@@ -38,7 +40,10 @@ export class StreamingMarkdownFilter {
   }
 
   flush(): string {
-    return this.pump(true);
+    const out = this.pump(true);
+    this.codeTicks = 0;
+    this.tickRun = 0;
+    return out;
   }
 
   private pump(eof: boolean): string {
@@ -202,7 +207,25 @@ export class StreamingMarkdownFilter {
         out += this.buf.slice(0, i + 1);
         this.buf = this.buf.slice(i + 1);
         this.sol = true;
+        this.codeTicks = 0;
+        this.tickRun = 0;
         return out;
+      }
+      // A backtick run can span feeds. Emit it immediately, but wait for the
+      // next character to decide whether it opens or closes a code span.
+      if (c === "`") {
+        this.tickRun++;
+        i++;
+        continue;
+      }
+      if (this.tickRun) {
+        if (!this.codeTicks) this.codeTicks = this.tickRun;
+        else if (this.tickRun === this.codeTicks) this.codeTicks = 0;
+        this.tickRun = 0;
+      }
+      if (this.codeTicks) {
+        i++;
+        continue;
       }
       if (c === "!" && i + 1 < this.buf.length && this.buf[i + 1] === "[") {
         out += this.buf.slice(0, i);
@@ -258,7 +281,7 @@ export class StreamingMarkdownFilter {
     }
 
     let hold = 0;
-    if (!eof) {
+    if (!eof && !this.codeTicks) {
       if (this.buf.endsWith("**")) hold = 2;
       else if (this.buf.endsWith("__")) hold = 2;
       else if (this.buf.endsWith("*")) hold = 1;
