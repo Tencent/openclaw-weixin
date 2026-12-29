@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   finalize: vi.fn(),
   quote: vi.fn(),
   remoteDownload: vi.fn(),
+  mediaSend: vi.fn(),
 }));
 vi.mock("openclaw/plugin-sdk/temp-path", () => ({ resolvePreferredOpenClawTmpDir: () => "/tmp" }));
 vi.mock("../auth/accounts.js", () => ({ loadWeixinAccount: () => ({ userId: "allowed" }) }));
@@ -21,6 +22,7 @@ vi.mock("./authorization.js", () => ({ resolveWeixinInboundAuthorization: state.
 vi.mock("./error-notice.js", () => ({ sendWeixinErrorNotice: state.notice }));
 vi.mock("../media/media-download.js", () => ({ downloadMediaFromItem: state.download }));
 vi.mock("../cdn/upload.js", () => ({ downloadRemoteImageToTemp: state.remoteDownload }));
+vi.mock("./send-media.js", () => ({ sendWeixinMediaFile: state.mediaSend }));
 vi.mock("./typing.js", () => ({ loadTypingCallbacksFactory: state.typing }));
 vi.mock("./send.js", () => ({ sendMessageWeixin: state.send }));
 vi.mock("./debug-mode.js", () => ({ isDebugMode: () => state.debug }));
@@ -174,6 +176,7 @@ describe("authorized inbound failure reporting", () => {
       dispatcher.deliver({ mediaUrl: "https://offline.invalid/media" }, { kind: "final" }),
     );
     await expect(processOneMessage(f.msg, f.deps)).rejects.toThrow("download failed");
+    expect(state.mediaSend).not.toHaveBeenCalled();
     expect(state.remoteDownload).toHaveBeenCalledWith(
       "https://offline.invalid/media",
       expect.any(String),

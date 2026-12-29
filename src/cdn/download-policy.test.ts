@@ -12,6 +12,13 @@ vi.mock("../util/logger.js", () => ({
 
 const url = "https://offline.invalid/media";
 const temporaryDirectories: string[] = [];
+const { mockFetchWithSsrFGuard } = vi.hoisted(() => ({
+  mockFetchWithSsrFGuard: vi.fn(),
+}));
+
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
+  fetchWithSsrFGuard: mockFetchWithSsrFGuard,
+}));
 
 function controlledResponse() {
   let body!: ReadableStreamDefaultController<Uint8Array>;
@@ -25,14 +32,23 @@ function controlledResponse() {
     }),
   );
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
-  return { body, cancelled };
+  const release = vi.fn().mockResolvedValue(undefined);
+  mockFetchWithSsrFGuard.mockResolvedValue({
+    response,
+    finalUrl: url,
+    release,
+  });
+  return { body, cancelled, release };
 }
 
 function download(options = {}) {
   return downloadPlainCdnBuffer("", "https://offline.invalid", "test", url, options);
 }
 
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.useFakeTimers();
+});
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -40,6 +56,15 @@ afterEach(async () => {
 });
 
 describe("media download policy", () => {
+  it("rejects an invalid outbound timeout before calling the Core guard", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "weixin-invalid-outbound-"));
+    temporaryDirectories.push(dir);
+    await expect(downloadRemoteImageToTemp(url, dir, { timeoutMs: -1 })).rejects.toBeInstanceOf(
+      RangeError,
+    );
+    expect(mockFetchWithSsrFGuard).not.toHaveBeenCalled();
+  });
+
   it.each([-1, 0.5, Number.NaN, 2_147_483_648])(
     "rejects an invalid total timeout before fetching: %s",
     async (timeoutMs) => {
@@ -60,15 +85,28 @@ describe("media download policy", () => {
     },
   );
 
-  it("does not treat empty body chunks as download progress", async () => {
-    const { body, cancelled } = controlledResponse();
-    const pending = download({ idleTimeoutMs: 1000 }).catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(800);
-    body.enqueue(new Uint8Array());
-    await vi.advanceTimersByTimeAsync(201);
-    expect(await pending).toMatchObject({ name: "TimeoutError" });
-    expect(cancelled).toHaveBeenCalledOnce();
-  });
+  it.each(["inbound", "outbound"] as const)(
+    "does not treat empty %s body chunks as download progress",
+    async (direction) => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), "weixin-empty-chunk-"));
+      temporaryDirectories.push(dir);
+      const { body, cancelled, release } = controlledResponse();
+      const pending = (
+        direction === "inbound"
+          ? download({ idleTimeoutMs: 1000 })
+          : downloadRemoteImageToTemp(url, dir, { idleTimeoutMs: 1000 })
+      ).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(800);
+      body.enqueue(new Uint8Array());
+      await vi.advanceTimersByTimeAsync(201);
+      expect(await pending).toMatchObject({ name: "TimeoutError" });
+      expect(cancelled).toHaveBeenCalledOnce();
+      if (direction === "outbound") {
+        expect(release).toHaveBeenCalledOnce();
+        expect(await fs.readdir(dir)).toEqual([]);
+      }
+    },
+  );
 
   it.each(["inbound", "outbound"])(
     "allows a progressing %s download to take longer than 30 seconds by default",
@@ -178,5 +216,51 @@ describe("media download policy", () => {
     controller.abort(reason);
     expect(await pending).toBe(reason);
     expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes external cancellation through the Core guard and cancels the outbound body", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "weixin-outbound-cancel-"));
+    temporaryDirectories.push(dir);
+    const { cancelled } = controlledResponse();
+    const controller = new AbortController();
+    const reason = new Error("channel stopped");
+    const pending = downloadRemoteImageToTemp(url, dir, { abortSignal: controller.signal }).catch(
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort(reason);
+    expect(await pending).toBe(reason);
+    expect(mockFetchWithSsrFGuard.mock.calls[0]?.[0]).toMatchObject({
+      url,
+      signal: expect.objectContaining({ aborted: true }),
+    });
+    expect(cancelled).toHaveBeenCalled();
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
+
+  it.each([
+    { timeoutMs: 0, idleTimeoutMs: 100 },
+    { timeoutMs: 100, idleTimeoutMs: 1000 },
+  ])("does not apply download timers while releasing the guard: %o", async (options) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "weixin-slow-release-"));
+    temporaryDirectories.push(dir);
+    const release = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 250)));
+    mockFetchWithSsrFGuard.mockResolvedValueOnce({
+      response: new Response("downloaded"),
+      finalUrl: url,
+      release,
+    });
+
+    const pending = downloadRemoteImageToTemp(url, dir, options).then(
+      (filePath) => ({ filePath }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.advanceTimersByTimeAsync(251);
+    const result = await pending;
+    expect(result).toHaveProperty("filePath");
+    expect(release).toHaveBeenCalledOnce();
+    if ("filePath" in result) {
+      expect(await fs.readFile(result.filePath, "utf8")).toBe("downloaded");
+    }
   });
 });
