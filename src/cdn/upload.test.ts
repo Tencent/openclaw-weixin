@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
@@ -20,9 +20,22 @@ const { mockGetUploadUrl } = vi.hoisted(() => ({
 vi.mock("../api/api.js", () => ({
   getUploadUrl: mockGetUploadUrl,
 }));
+vi.mock("../util/random.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../util/random.js")>();
+  return { ...actual, tempFileName: vi.fn(actual.tempFileName) };
+});
 
-const { mockFetch } = vi.hoisted(() => ({
+const { mockFetch, mockFetchWithSsrFGuard, mockRelease } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
+  mockFetchWithSsrFGuard: vi.fn(),
+  mockRelease: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
+  fetchWithSsrFGuard: mockFetchWithSsrFGuard,
+}));
+vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/media-runtime")>()),
+  maxBytesForKind: vi.fn(() => 100 * 1024 * 1024),
 }));
 vi.stubGlobal("fetch", mockFetch);
 
@@ -32,55 +45,164 @@ import {
   uploadVideoToWeixin,
   uploadFileAttachmentToWeixin,
 } from "./upload.js";
+import { maxBytesForKind } from "openclaw/plugin-sdk/media-runtime";
+import { tempFileName } from "../util/random.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe("downloadRemoteImageToTemp", () => {
-  it("downloads and saves file to temp dir", async () => {
-    const tmpDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "upload-test-"));
-    try {
-      const imageBytes = Buffer.from("fake-image-data");
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        arrayBuffer: () =>
-          Promise.resolve(
-            imageBytes.buffer.slice(
-              imageBytes.byteOffset,
-              imageBytes.byteOffset + imageBytes.byteLength,
-            ),
-          ),
-        headers: new Headers({ "content-type": "image/png" }),
-      });
-      const filePath = await downloadRemoteImageToTemp("https://example.com/photo.png", tmpDir);
-      expect(filePath).toContain(tmpDir);
-      expect(filePath).toMatch(/\.png$/);
-      const content = await fs.readFile(filePath);
-      expect(content.toString()).toBe("fake-image-data");
-    } finally {
-      fsSync.rmSync(tmpDir, { recursive: true, force: true });
-    }
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "upload-test-"));
   });
 
-  it("throws on non-ok response", async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 404,
-      statusText: "Not Found",
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function mockGuardedResponse(url: string, response: Response) {
+    mockFetchWithSsrFGuard.mockResolvedValueOnce({ response, finalUrl: url, release: mockRelease });
+    return mockRelease;
+  }
+
+  it.each([
+    ["https://example.com/photo.png", "image/png", ".png"],
+    ["https://example.com/clip", "video/mp4", ".mp4"],
+    ["https://example.com/voice", "audio/mpeg", ".mp3"],
+    ["https://example.com/report.pdf", "application/pdf", ".pdf"],
+    ["https://example.com/notes.zip?sig=test", "application/octet-stream", ".zip"],
+  ])("downloads and saves %s", async (url, contentType, extension) => {
+    const bytes = Buffer.from([0, 0xff, 0x80, 0x41]);
+    const release = mockGuardedResponse(
+      url,
+      new Response(bytes, { headers: { "content-type": contentType } }),
+    );
+    const filePath = await downloadRemoteImageToTemp(url, tmpDir);
+
+    expect(mockFetchWithSsrFGuard).toHaveBeenCalledWith({
+      url,
+      signal: expect.any(AbortSignal),
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(filePath).toContain(tmpDir);
+    expect(path.extname(filePath)).toBe(extension);
+    expect(await fs.readFile(filePath)).toEqual(bytes);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it.each([404, 503])("rejects HTTP status %s and releases the Core guard", async (status) => {
+    const url = `https://example.com/status-${status}`;
+    const release = mockGuardedResponse(url, new Response("ignored", { status }));
+    await expect(downloadRemoteImageToTemp(url, tmpDir)).rejects.toThrow(
+      `remote media download failed: ${status}`,
+    );
+    expect(release).toHaveBeenCalledOnce();
+    expect(await fs.readdir(tmpDir)).toEqual([]);
+  });
+
+  it("re-throws network errors from the Core guard", async () => {
+    const networkError = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+    mockFetchWithSsrFGuard.mockRejectedValueOnce(networkError);
+    await expect(
+      downloadRemoteImageToTemp("https://example.com/photo.png", tmpDir),
+    ).rejects.toThrow("connection reset");
+    expect(await fs.readdir(tmpDir)).toEqual([]);
+  });
+
+  it("does not write a file or fall back to global fetch after Core rejects the URL", async () => {
+    const rejection = new Error("blocked by Core policy");
+    mockFetchWithSsrFGuard.mockRejectedValueOnce(rejection);
+    await expect(downloadRemoteImageToTemp("https://example.com/blocked", tmpDir)).rejects.toBe(
+      rejection,
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockRelease).not.toHaveBeenCalled();
+    expect(await fs.readdir(tmpDir)).toEqual([]);
+  });
+
+  it("rejects an oversized response before writing a temporary file", async () => {
+    vi.mocked(maxBytesForKind).mockReturnValueOnce(4);
+    const url = "https://example.com/large.pdf";
+    const release = mockGuardedResponse(
+      url,
+      new Response("12345", { headers: { "content-length": "5" } }),
+    );
+    await expect(downloadRemoteImageToTemp(url, tmpDir)).rejects.toThrow(
+      "exceeds maximum size of 4 bytes",
+    );
+    expect(await fs.readdir(tmpDir)).toEqual([]);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a streamed body when Core's response limit is exceeded", async () => {
+    const cancelled = vi.fn();
+    vi.mocked(maxBytesForKind).mockReturnValueOnce(4);
+    const url = "https://example.com/large";
+    const release = mockGuardedResponse(
+      url,
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("12345"));
+          },
+          cancel: cancelled,
+        }),
+      ),
+    );
+    await expect(downloadRemoteImageToTemp(url, tmpDir)).rejects.toThrow(/Content too large/);
+    expect(cancelled).toHaveBeenCalled();
+    expect(await fs.readdir(tmpDir)).toEqual([]);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("preserves an existing same-name file when exclusive creation fails", async () => {
+    const existingPath = path.join(tmpDir, "weixin-remote-fixed.png");
+    vi.mocked(tempFileName).mockReturnValueOnce("weixin-remote-fixed.png");
+    await fs.writeFile(existingPath, "keep-existing");
+    mockGuardedResponse(
+      "https://example.com/photo.png",
+      new Response("replacement", { headers: { "content-type": "image/png" } }),
+    );
+    await expect(
+      downloadRemoteImageToTemp("https://example.com/photo.png", tmpDir),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await fs.readFile(existingPath, "utf8")).toBe("keep-existing");
+  });
+
+  it("closes and removes a newly created file when writing is cancelled", async () => {
+    const controller = new AbortController();
+    const realOpen = fs.open.bind(fs);
+    let openedHandle: Awaited<ReturnType<typeof fs.open>> | undefined;
+    const cancellationReason = new Error("cancelled during write");
+    vi.mocked(tempFileName).mockReturnValueOnce("weixin-remote-fixed.pdf");
+    mockGuardedResponse(
+      "https://example.com/report.pdf",
+      new Response("cancel after create", {
+        headers: { "content-type": "application/pdf" },
+      }),
+    );
+    vi.spyOn(fs, "open").mockImplementationOnce(async (filePath, flags, mode) => {
+      const handle = await realOpen(filePath, flags, mode);
+      openedHandle = handle;
+      const writeFile = handle.writeFile.bind(handle);
+      vi.spyOn(handle, "writeFile").mockImplementation(async (data, options) => {
+        await writeFile(Buffer.from("partial"));
+        controller.abort(cancellationReason);
+        return await writeFile(data, options);
+      });
+      return handle;
     });
     await expect(
-      downloadRemoteImageToTemp("https://example.com/missing.png", "/tmp/test"),
-    ).rejects.toThrow("remote media download failed");
-  });
-
-  it("re-throws network errors from fetch", async () => {
-    const networkError = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
-    mockFetch.mockRejectedValueOnce(networkError);
-    await expect(
-      downloadRemoteImageToTemp("https://example.com/photo.png", "/tmp/test"),
-    ).rejects.toThrow("connection reset");
+      downloadRemoteImageToTemp("https://example.com/report.pdf", tmpDir, {
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError", cause: cancellationReason });
+    expect(openedHandle?.fd).toBe(-1);
+    expect(await fs.readdir(tmpDir)).toEqual([]);
   });
 });
 

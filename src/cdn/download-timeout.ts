@@ -14,7 +14,7 @@ export type DownloadOptions = {
 
 /** Bound inactivity, optional total duration, and release on cancellation. */
 export async function withDownloadTimeout<T>(
-  run: (signal: AbortSignal, onProgress: () => void) => Promise<T>,
+  run: (signal: AbortSignal, onProgress: () => void, stopTimers: () => void) => Promise<T>,
   options: DownloadOptions,
   label: string,
 ): Promise<T> {
@@ -51,6 +51,10 @@ export async function withDownloadTimeout<T>(
       idleTimeoutMs,
     );
   };
+  const stopTimers = () => {
+    clearTimeout(timer);
+    clearTimeout(idleTimer);
+  };
   let onAbort: () => void = () => {};
   const aborted = new Promise<never>((_, reject) => {
     onAbort = () => reject(controller.signal.reason);
@@ -59,10 +63,9 @@ export async function withDownloadTimeout<T>(
   onProgress();
   try {
     // Race as well as abort so a stalled transport cannot hold the caller indefinitely.
-    return await Promise.race([aborted, run(controller.signal, onProgress)]);
+    return await Promise.race([aborted, run(controller.signal, onProgress, stopTimers)]);
   } finally {
-    clearTimeout(timer);
-    clearTimeout(idleTimer);
+    stopTimers();
     options.abortSignal?.removeEventListener("abort", onCancel);
     controller.signal.removeEventListener("abort", onAbort);
   }

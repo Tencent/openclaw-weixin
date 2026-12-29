@@ -11,8 +11,10 @@ import { redactUrl } from "../util/redact.js";
 import { getExtensionFromContentTypeOrUrl } from "../media/mime.js";
 import { tempFileName } from "../util/random.js";
 import { UploadMediaType } from "../api/types.js";
-import { readDownloadBody, withDownloadTimeout } from "./download-timeout.js";
+import { withDownloadTimeout } from "./download-timeout.js";
 import type { DownloadOptions } from "./download-timeout.js";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { maxBytesForKind, readResponseWithLimit } from "openclaw/plugin-sdk/media-runtime";
 
 export type UploadedFileInfo = {
   filekey: string;
@@ -37,19 +39,40 @@ export async function downloadRemoteImageToTemp(
 ): Promise<string> {
   logger.debug(`downloadRemoteImageToTemp: fetching url=${redactUrl(url)}`);
   const { res, buf } = await withDownloadTimeout(
-    async (signal, onProgress) => {
-      const res = await fetch(url, { signal });
-      signal.throwIfAborted();
-      onProgress();
-      if (!res.ok) {
-        void res.body?.cancel().catch(() => {});
-        const msg = `remote media download failed: ${res.status} ${res.statusText} url=${redactUrl(url)}`;
-        logger.error(`downloadRemoteImageToTemp: ${msg}`);
-        throw new Error(msg);
+    async (signal, onProgress, stopTimers) => {
+      const guarded = await fetchWithSsrFGuard({ url, signal });
+      try {
+        const res = guarded.response;
+        signal.throwIfAborted();
+        onProgress();
+        if (!res.ok) {
+          void res.body?.cancel().catch(() => {});
+          const msg = `remote media download failed: ${res.status} ${res.statusText} url=${redactUrl(url)}`;
+          logger.error(`downloadRemoteImageToTemp: ${msg}`);
+          throw new Error(msg);
+        }
+        const maxBytes = maxBytesForKind("document");
+        if (Number(res.headers.get("content-length")) > maxBytes) {
+          void res.body?.cancel().catch(() => {});
+          throw new Error(`remote media download exceeds maximum size of ${maxBytes} bytes`);
+        }
+        // Observe non-empty progress while Core enforces the response byte limit.
+        const body = res.body?.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              if (chunk.byteLength > 0) onProgress();
+              controller.enqueue(chunk);
+            },
+          }),
+          { signal },
+        );
+        const buf = await readResponseWithLimit(body ? new Response(body) : res, maxBytes);
+        signal.throwIfAborted();
+        return { res, buf };
+      } finally {
+        stopTimers();
+        await guarded.release();
       }
-      const buf = await readDownloadBody(res, signal, onProgress);
-      signal.throwIfAborted();
-      return { res, buf };
     },
     options,
     "remote media",
@@ -59,7 +82,19 @@ export async function downloadRemoteImageToTemp(
   const ext = getExtensionFromContentTypeOrUrl(res.headers.get("content-type"), url);
   const name = tempFileName("weixin-remote", ext);
   const filePath = path.join(destDir, name);
-  await fs.writeFile(filePath, buf);
+  options.abortSignal?.throwIfAborted();
+  const file = await fs.open(filePath, "wx");
+  try {
+    try {
+      await file.writeFile(buf, { signal: options.abortSignal });
+    } finally {
+      await file.close();
+    }
+    options.abortSignal?.throwIfAborted();
+  } catch (error) {
+    await fs.rm(filePath, { force: true }).catch(() => {});
+    throw error;
+  }
   logger.debug(`downloadRemoteImageToTemp: saved to ${filePath} ext=${ext}`);
   return filePath;
 }

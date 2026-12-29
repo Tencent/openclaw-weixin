@@ -6,6 +6,12 @@ import path from "node:path";
 import * as cdn from "./pic-decrypt.js";
 import * as media from "../media/media-download.js";
 import * as outbound from "./upload.js";
+const { mockFetchWithSsrFGuard } = vi.hoisted(() => ({
+  mockFetchWithSsrFGuard: vi.fn(),
+}));
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
+  fetchWithSsrFGuard: mockFetchWithSsrFGuard,
+}));
 vi.mock("../util/logger.js", () => ({
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
@@ -178,7 +184,11 @@ it("plain media succeeds and is saved once", async () => {
 });
 
 it("outbound media hanging body times out before any temporary file is written", async () => {
-  (globalThis as any).fetch = async () => ({ ok: true, status: 200, arrayBuffer: never });
+  mockFetchWithSsrFGuard.mockResolvedValueOnce({
+    response: new Response(new ReadableStream<Uint8Array>({ pull: () => never() })),
+    finalUrl: "https://offline.invalid/media",
+    release: vi.fn().mockResolvedValue(undefined),
+  });
   await assert.rejects(
     f.outbound.downloadRemoteImageToTemp(
       "https://offline.invalid/media",
@@ -191,8 +201,11 @@ it("outbound media hanging body times out before any temporary file is written",
 it("outbound media succeeds with content-based extension", async () => {
   const dir = await fs.mkdtemp("/tmp/weixin-media-deadline-");
   try {
-    (globalThis as any).fetch = async () =>
-      new Response("remote-bytes", { headers: { "content-type": "image/png" } });
+    mockFetchWithSsrFGuard.mockResolvedValueOnce({
+      response: new Response("remote-bytes", { headers: { "content-type": "image/png" } }),
+      finalUrl: "https://offline.invalid/media",
+      release: vi.fn().mockResolvedValue(undefined),
+    });
     const file = await f.outbound.downloadRemoteImageToTemp("https://offline.invalid/media", dir);
     assert.equal(path.extname(file), ".png");
     assert.equal(await fs.readFile(file, "utf8"), "remote-bytes");
