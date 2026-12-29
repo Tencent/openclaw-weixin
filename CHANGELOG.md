@@ -6,6 +6,10 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/) format.
 
 ## [Unreleased]
 
+## [3.1.0-beta] - 2026-12-29
+
+- [出站远程媒体下载安全修复及会话上下文恢复](./CHANGELOG.zh_CN.md#310-beta---2026-12-29)
+
 ## [3.0.0-beta-1] - 2026-11-20
 
 ### 修复
