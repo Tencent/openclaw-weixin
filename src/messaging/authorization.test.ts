@@ -31,6 +31,24 @@ describe("resolveWeixinInboundAuthorization", () => {
     expect(result).toEqual({ senderAllowed: true, commandAuthorized: false });
   });
 
+  it.each([
+    { ownerId: undefined, senderId: "peer", rawBody: "hello", allowed: false, command: undefined },
+    { ownerId: "   ", senderId: "peer", rawBody: "/status", allowed: false, command: false },
+    { ownerId: "owner", senderId: "peer", rawBody: "hello", allowed: false, command: undefined },
+    { ownerId: "owner", senderId: "owner", rawBody: "hello", allowed: true, command: undefined },
+    { ownerId: "owner", senderId: "owner", rawBody: "/status", allowed: true, command: true },
+  ])("applies requireBoundOwner to owner=$ownerId sender=$senderId body=$rawBody", async (row) => {
+    const result = await resolveWeixinInboundAuthorization({
+      senderId: row.senderId,
+      ownerId: row.ownerId,
+      rawBody: row.rawBody,
+      config: { channels: { "openclaw-weixin": { requireBoundOwner: true } } },
+      commands,
+    });
+
+    expect(result).toEqual({ senderAllowed: row.allowed, commandAuthorized: row.command });
+  });
+
   it("admits the stored owner and authorizes commands", async () => {
     const result = await resolveWeixinInboundAuthorization({
       senderId: "sender",

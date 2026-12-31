@@ -86,6 +86,16 @@ openclaw channels login --channel openclaw-weixin
 openclaw config set session.dmScope per-account-channel-peer
 ```
 
+### 仅接收扫码绑定者的消息
+
+在支持此选项的插件版本上，个人部署可以为整个微信渠道启用以下策略：
+
+```bash
+openclaw config set 'channels["openclaw-weixin"].requireBoundOwner' true --strict-json
+```
+
+开启后，账号必须已保存扫码绑定者身份，而且发件人必须与该身份一致，消息才会进入处理流程。如果恢复的账号缺少绑定者身份，请为该账号重新扫码登录。默认值为 `false`，保留原有行为。此选项不改变绑定流程，也不迁移 OpenClaw 的配对数据。
+
 ### 绑定凭证接口地址
 
 默认地址是 `https://weixin110.qq.com/security/acct/botrealnameverifycgi`（443）。需要更换源站时配置 `channels.openclaw-weixin.acctwebBaseUrl`。账号级 `accounts.<accountId>.acctwebBaseUrl` 优先于渠道级配置。
