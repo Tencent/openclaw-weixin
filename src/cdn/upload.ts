@@ -28,6 +28,8 @@ export type UploadedFileInfo = {
   fileSizeCiphertext: number;
 };
 
+export type WeixinMediaSource = { kind: "local"; buffer: Buffer } | { kind: "downloaded-temp" };
+
 /**
  * Download a remote media URL (image, video, file) to a local temp file in destDir.
  * Returns the local file path; extension is inferred from Content-Type / URL.
@@ -104,16 +106,20 @@ export async function downloadRemoteImageToTemp(
  */
 async function uploadMediaToCdn(params: {
   filePath: string;
+  mediaSource: WeixinMediaSource;
   toUserId: string;
   opts: WeixinApiOptions;
   cdnBaseUrl: string;
   mediaType: (typeof UploadMediaType)[keyof typeof UploadMediaType];
   label: string;
 }): Promise<UploadedFileInfo> {
-  const { filePath, toUserId, opts, cdnBaseUrl, mediaType, label } = params;
+  const { filePath, mediaSource, toUserId, opts, cdnBaseUrl, mediaType, label } = params;
 
   opts.abortSignal?.throwIfAborted();
-  const plaintext = await fs.readFile(filePath, { signal: opts.abortSignal });
+  const plaintext =
+    mediaSource.kind === "downloaded-temp"
+      ? await fs.readFile(filePath, { signal: opts.abortSignal })
+      : mediaSource.buffer;
   const rawsize = plaintext.length;
   const rawfilemd5 = crypto.createHash("md5").update(plaintext).digest("hex");
   const filesize = aesEcbPaddedSize(rawsize);
@@ -168,6 +174,7 @@ async function uploadMediaToCdn(params: {
 /** Upload a local image file to the Weixin CDN with AES-128-ECB encryption. */
 export async function uploadFileToWeixin(params: {
   filePath: string;
+  mediaSource: WeixinMediaSource;
   toUserId: string;
   opts: WeixinApiOptions;
   cdnBaseUrl: string;
@@ -182,6 +189,7 @@ export async function uploadFileToWeixin(params: {
 /** Upload a local video file to the Weixin CDN. */
 export async function uploadVideoToWeixin(params: {
   filePath: string;
+  mediaSource: WeixinMediaSource;
   toUserId: string;
   opts: WeixinApiOptions;
   cdnBaseUrl: string;
@@ -199,6 +207,7 @@ export async function uploadVideoToWeixin(params: {
  */
 export async function uploadFileAttachmentToWeixin(params: {
   filePath: string;
+  mediaSource: WeixinMediaSource;
   fileName: string;
   toUserId: string;
   opts: WeixinApiOptions;

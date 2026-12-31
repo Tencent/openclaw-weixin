@@ -1,14 +1,16 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 
 import { sendTyping } from "../api/api.js";
 import type { WeixinMessage } from "../api/types.js";
 import { MessageItemType, TypingStatus } from "../api/types.js";
 import { loadWeixinAccount } from "../auth/accounts.js";
-import { downloadRemoteImageToTemp } from "../cdn/upload.js";
+import { downloadRemoteImageToTemp, type WeixinMediaSource } from "../cdn/upload.js";
 import { resolveReplyProgressMessagesEnabled } from "../config/reply-progress.js";
 import { resolveErrorNoticesEnabled } from "../config/error-notices.js";
 import { resolveMediaDownloadPolicy } from "../config/media-download.js";
@@ -25,7 +27,7 @@ import {
   getContextTokenFromMsgContext,
   getWeixinMessageId,
 } from "./inbound.js";
-import { sendWeixinMediaFile } from "./send-media.js";
+import { loadWeixinLocalMedia, sendWeixinMediaFile } from "./send-media.js";
 import { StreamingMarkdownFilter } from "./markdown-filter.js";
 import { sendMessageWeixin } from "./send.js";
 import { WeixinReplyProgressSender } from "./reply-progress-sender.js";
@@ -417,15 +419,24 @@ export async function processOneMessage(
           try {
             if (mediaUrl) {
               let filePath: string;
+              let mediaSource: WeixinMediaSource;
               if (!mediaUrl.includes("://") || mediaUrl.startsWith("file://")) {
                 if (mediaUrl.startsWith("file://")) {
-                  filePath = new URL(mediaUrl).pathname;
+                  filePath = fileURLToPath(mediaUrl);
                 } else if (!path.isAbsolute(mediaUrl)) {
                   filePath = path.resolve(mediaUrl);
                   logger.debug(`outbound: resolved relative path ${mediaUrl} -> ${filePath}`);
                 } else {
                   filePath = mediaUrl;
                 }
+                const fileBuffer = await loadWeixinLocalMedia(
+                  filePath,
+                  {
+                    mediaLocalRoots: getAgentScopedMediaLocalRoots(deps.config, route.agentId),
+                  },
+                  deps.abortSignal,
+                );
+                mediaSource = { kind: "local", buffer: fileBuffer };
                 logger.debug(`outbound: local file path resolved filePath=${filePath}`);
               } else if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
                 logger.debug(`outbound: downloading remote mediaUrl=${mediaUrl.slice(0, 80)}...`);
@@ -433,6 +444,7 @@ export async function processOneMessage(
                   ...downloadPolicy,
                   abortSignal: deps.abortSignal,
                 });
+                mediaSource = { kind: "downloaded-temp" };
                 logger.debug(`outbound: remote image downloaded to filePath=${filePath}`);
               } else {
                 logger.warn(
@@ -463,6 +475,7 @@ export async function processOneMessage(
               }
               await sendWeixinMediaFile({
                 filePath,
+                mediaSource,
                 to: ctx.To,
                 text,
                 opts: {
