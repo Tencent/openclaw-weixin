@@ -40,9 +40,9 @@ import {
   applyWeixinMessageSendingHook,
   emitWeixinMessageSent,
 } from "./messaging/outbound-hooks.js";
-import { sendWeixinMediaFile } from "./messaging/send-media.js";
+import { loadWeixinLocalMedia, sendWeixinMediaFile } from "./messaging/send-media.js";
 import { sendMessageWeixin, StreamingMarkdownFilter } from "./messaging/send.js";
-import { downloadRemoteImageToTemp } from "./cdn/upload.js";
+import { downloadRemoteImageToTemp, type WeixinMediaSource } from "./cdn/upload.js";
 import { resolveMediaDownloadPolicy } from "./config/media-download.js";
 import {
   resolveErrorNoticesEnabled,
@@ -64,14 +64,6 @@ const MEDIA_OUTBOUND_TEMP_DIR = path.join(
   resolvePreferredOpenClawTmpDir(),
   "weixin/media/outbound-temp",
 );
-
-/** Resolve any local path scheme to an absolute filesystem path. */
-function resolveLocalPath(mediaUrl: string): string {
-  if (mediaUrl.startsWith("file://")) return new URL(mediaUrl).pathname;
-  // Resolve any relative path (./foo, ../foo, .openclaw/foo, foo/bar) against cwd
-  if (!path.isAbsolute(mediaUrl)) return path.resolve(mediaUrl);
-  return mediaUrl;
-}
 
 /**
  * Resolve the effective accountId for an outbound message when the caller
@@ -323,10 +315,10 @@ export const weixinPlugin: ChannelPlugin<ResolvedWeixinAccount> = {
       text = sendingResult.text;
 
       if (mediaUrl && (isLocalFilePath(mediaUrl) || isRemoteUrl(mediaUrl))) {
+        const local = isLocalFilePath(mediaUrl);
         let filePath: string;
-        if (isLocalFilePath(mediaUrl)) {
-          filePath = resolveLocalPath(mediaUrl);
-          aLog.debug(`sendMedia: uploading local file ${filePath}`);
+        if (local) {
+          filePath = path.resolve(ctx.mediaAccess?.workspaceDir ?? process.cwd(), mediaUrl);
         } else {
           aLog.debug(`sendMedia: downloading remote mediaUrl=${mediaUrl.slice(0, 80)}...`);
           filePath = await downloadRemoteImageToTemp(
@@ -336,10 +328,21 @@ export const weixinPlugin: ChannelPlugin<ResolvedWeixinAccount> = {
           );
           aLog.debug(`sendMedia: remote image downloaded to ${filePath}`);
         }
-        const contextToken = getContextToken(account.accountId, ctx.to);
         try {
+          let mediaSource: WeixinMediaSource = { kind: "downloaded-temp" };
+          if (local) {
+            const fileBuffer = await loadWeixinLocalMedia(filePath, {
+              mediaAccess: ctx.mediaAccess,
+              mediaLocalRoots: ctx.mediaLocalRoots,
+              mediaReadFile: ctx.mediaReadFile,
+            });
+            mediaSource = { kind: "local", buffer: fileBuffer };
+            aLog.debug(`sendMedia: uploading local file ${filePath}`);
+          }
+          const contextToken = getContextToken(account.accountId, ctx.to);
           const result = await sendWeixinMediaFile({
             filePath,
+            mediaSource,
             to: ctx.to,
             text,
             opts: {

@@ -7,7 +7,10 @@ import {
   uploadFileAttachmentToWeixin,
   uploadFileToWeixin,
   uploadVideoToWeixin,
+  type WeixinMediaSource,
 } from "../cdn/upload.js";
+import { loadWebMediaRaw } from "openclaw/plugin-sdk/web-media";
+import { buildOutboundMediaLoadOptions } from "openclaw/plugin-sdk/media-runtime";
 
 /**
  * Upload a local file and send it as a weixin message, routing by MIME type:
@@ -20,12 +23,13 @@ import {
  */
 export async function sendWeixinMediaFile(params: {
   filePath: string;
+  mediaSource: WeixinMediaSource;
   to: string;
   text: string;
   opts: WeixinApiOptions & { contextToken?: string; runId?: string; accountId?: string };
   cdnBaseUrl: string;
 }): Promise<{ messageId: string }> {
-  const { filePath, to, text, opts, cdnBaseUrl } = params;
+  const { filePath, mediaSource, to, text, opts, cdnBaseUrl } = params;
   const mime = getMimeFromFilename(filePath);
   opts.abortSignal?.throwIfAborted();
   const uploadOpts: WeixinApiOptions = {
@@ -39,6 +43,7 @@ export async function sendWeixinMediaFile(params: {
     logger.info(`[weixin] sendWeixinMediaFile: uploading video filePath=${filePath} to=${to}`);
     const uploaded = await uploadVideoToWeixin({
       filePath,
+      mediaSource,
       toUserId: to,
       opts: uploadOpts,
       cdnBaseUrl,
@@ -53,6 +58,7 @@ export async function sendWeixinMediaFile(params: {
     logger.info(`[weixin] sendWeixinMediaFile: uploading image filePath=${filePath} to=${to}`);
     const uploaded = await uploadFileToWeixin({
       filePath,
+      mediaSource,
       toUserId: to,
       opts: uploadOpts,
       cdnBaseUrl,
@@ -70,6 +76,7 @@ export async function sendWeixinMediaFile(params: {
   );
   const uploaded = await uploadFileAttachmentToWeixin({
     filePath,
+    mediaSource,
     fileName,
     toUserId: to,
     opts: uploadOpts,
@@ -79,4 +86,16 @@ export async function sendWeixinMediaFile(params: {
     `[weixin] sendWeixinMediaFile: file upload done filekey=${uploaded.filekey} size=${uploaded.fileSize}`,
   );
   return sendFileMessageWeixin({ to, text, fileName, uploaded, opts, filePath, mediaMime: mime });
+}
+
+/** Read local outbound media through the host's validated media access policy. */
+export async function loadWeixinLocalMedia(
+  filePath: string,
+  params: Parameters<typeof buildOutboundMediaLoadOptions>[0],
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  signal?.throwIfAborted();
+  const result = await loadWebMediaRaw(filePath, buildOutboundMediaLoadOptions(params));
+  signal?.throwIfAborted();
+  return result.buffer;
 }

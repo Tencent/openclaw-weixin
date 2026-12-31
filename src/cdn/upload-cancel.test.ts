@@ -30,6 +30,7 @@ it.each(["getuploadurl", "cdn"])(
     );
     const done = sendWeixinMediaFile({
       filePath: file,
+      mediaSource: { kind: "downloaded-temp" },
       to: "user",
       text: "",
       cdnBaseUrl: "https://offline.invalid",

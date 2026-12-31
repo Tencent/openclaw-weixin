@@ -207,6 +207,30 @@ describe("downloadRemoteImageToTemp", () => {
 });
 
 describe("uploadFileToWeixin", () => {
+  it("uploads authorized buffer bytes without rereading the local path", async () => {
+    const plaintext = Buffer.from([0, 255, 1, 128, 42]);
+    const filePath = path.join(os.tmpdir(), "weixin-authorized-buffer-does-not-exist.png");
+    mockGetUploadUrl.mockResolvedValueOnce({ upload_param: "up-buffer" });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "x-encrypted-param": "dl-buffer" }),
+    });
+
+    const uploaded = await uploadFileToWeixin({
+      filePath,
+      mediaSource: { kind: "local", buffer: plaintext },
+      toUserId: "user-buffer",
+      opts: { baseUrl: "https://api.com" },
+      cdnBaseUrl: "https://cdn.com",
+    });
+
+    expect(uploaded.fileSize).toBe(plaintext.length);
+    expect(mockGetUploadUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ rawsize: plaintext.length }),
+    );
+  });
+
   it("uploads image file and returns info", async () => {
     const tmpDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "upload-img-test-"));
     try {
@@ -222,6 +246,7 @@ describe("uploadFileToWeixin", () => {
 
       const result = await uploadFileToWeixin({
         filePath,
+        mediaSource: { kind: "downloaded-temp" },
         toUserId: "user1",
         opts: { baseUrl: "https://api.com", token: "tok" },
         cdnBaseUrl: "https://cdn.com",
@@ -252,6 +277,7 @@ describe("uploadFileToWeixin", () => {
 
       const result = await uploadFileToWeixin({
         filePath,
+        mediaSource: { kind: "downloaded-temp" },
         toUserId: "user1",
         opts: { baseUrl: "https://api.com", token: "tok" },
         cdnBaseUrl: "https://ignored-cdn.com",
@@ -277,6 +303,7 @@ describe("uploadFileToWeixin", () => {
       await expect(
         uploadFileToWeixin({
           filePath,
+          mediaSource: { kind: "downloaded-temp" },
           toUserId: "user1",
           opts: { baseUrl: "https://api.com" },
           cdnBaseUrl: "https://cdn.com",
@@ -309,6 +336,7 @@ describe("uploadFileToWeixin", () => {
 
       const result = await uploadFileToWeixin({
         filePath,
+        mediaSource: { kind: "downloaded-temp" },
         toUserId: "user1",
         opts: { baseUrl: "https://api.com" },
         cdnBaseUrl: "https://cdn.com",
@@ -337,6 +365,7 @@ describe("uploadFileToWeixin", () => {
       await expect(
         uploadFileToWeixin({
           filePath,
+          mediaSource: { kind: "downloaded-temp" },
           toUserId: "user1",
           opts: { baseUrl: "https://api.com" },
           cdnBaseUrl: "https://cdn.com",
@@ -367,6 +396,7 @@ describe("uploadFileToWeixin", () => {
       await expect(
         uploadFileToWeixin({
           filePath,
+          mediaSource: { kind: "downloaded-temp" },
           toUserId: "user1",
           opts: { baseUrl: "https://api.com" },
           cdnBaseUrl: "https://cdn.com",
@@ -394,6 +424,7 @@ describe("uploadVideoToWeixin", () => {
 
       const result = await uploadVideoToWeixin({
         filePath,
+        mediaSource: { kind: "downloaded-temp" },
         toUserId: "user1",
         opts: { baseUrl: "https://api.com" },
         cdnBaseUrl: "https://cdn.com",
@@ -423,6 +454,7 @@ describe("uploadFileAttachmentToWeixin", () => {
 
       const result = await uploadFileAttachmentToWeixin({
         filePath,
+        mediaSource: { kind: "downloaded-temp" },
         fileName: "doc.pdf",
         toUserId: "user1",
         opts: { baseUrl: "https://api.com" },

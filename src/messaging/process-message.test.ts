@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const state = vi.hoisted(() => ({
   debug: false,
@@ -22,7 +26,10 @@ vi.mock("./authorization.js", () => ({ resolveWeixinInboundAuthorization: state.
 vi.mock("./error-notice.js", () => ({ sendWeixinErrorNotice: state.notice }));
 vi.mock("../media/media-download.js", () => ({ downloadMediaFromItem: state.download }));
 vi.mock("../cdn/upload.js", () => ({ downloadRemoteImageToTemp: state.remoteDownload }));
-vi.mock("./send-media.js", () => ({ sendWeixinMediaFile: state.mediaSend }));
+vi.mock("./send-media.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./send-media.js")>()),
+  sendWeixinMediaFile: state.mediaSend,
+}));
 vi.mock("./typing.js", () => ({ loadTypingCallbacksFactory: state.typing }));
 vi.mock("./send.js", () => ({ sendMessageWeixin: state.send }));
 vi.mock("./debug-mode.js", () => ({ isDebugMode: () => state.debug }));
@@ -371,6 +378,45 @@ it.each([false, true])(
     expect(await result).toBe(cleanupFails ? "cleanup failed" : "resolved");
   },
 );
+
+it("limits auto-reply local media to the active agent workspace", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "weixin-reply-media-"));
+  const allowedDir = path.join(root, "allowed");
+  const allowed = path.join(allowedDir, "allowed media.bin");
+  const denied = path.join(root, "denied.bin");
+  const bytes = Buffer.from([0, 255, 11, 42]);
+  await fs.mkdir(allowedDir);
+  await fs.writeFile(allowed, bytes);
+  await fs.writeFile(denied, bytes);
+  try {
+    const f = fixture();
+    (f.deps.config as any).agents = { list: [{ id: "test", workspace: allowedDir }] };
+    f.runtime.reply.dispatchReplyFromConfig.mockImplementation(async ({ dispatcher }: any) =>
+      dispatcher.deliver({ mediaUrl: pathToFileURL(allowed).href }, { kind: "final" }),
+    );
+    await processOneMessage(f.msg, f.deps);
+    expect(state.mediaSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: allowed,
+        mediaSource: { kind: "local", buffer: bytes },
+      }),
+    );
+
+    vi.clearAllMocks();
+    const deniedFixture = fixture();
+    (deniedFixture.deps.config as any).agents = { list: [{ id: "test", workspace: allowedDir }] };
+    deniedFixture.runtime.reply.dispatchReplyFromConfig.mockImplementation(
+      async ({ dispatcher }: any) => dispatcher.deliver({ mediaUrl: denied }, { kind: "final" }),
+    );
+    await expect(processOneMessage(deniedFixture.msg, deniedFixture.deps)).rejects.toMatchObject({
+      name: "LocalMediaAccessError",
+      code: "path-not-allowed",
+    });
+    expect(state.mediaSend).not.toHaveBeenCalled();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 describe("durable execution admission", () => {
   it("keeps downloads recoverable and admits immediately before agent dispatch", async () => {

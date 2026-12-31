@@ -38,6 +38,7 @@ vi.mock("./send.js", () => ({
 import { sendWeixinMediaFile } from "./send-media.js";
 
 const baseParams = {
+  mediaSource: { kind: "local" as const, buffer: Buffer.from("fixture") },
   to: "user1",
   text: "caption",
   opts: { baseUrl: "https://api.com", token: "tok", contextToken: "ctx" },
